@@ -21,7 +21,7 @@ export METRIKA_DOCS_PATH=data/docs
 pytest tests/test_final.py -v
 
 # Вручную
-python src/app.py "У многих падает экспорт отчётов час. Что делать?"
+python -m src.app "У многих падает экспорт отчётов час. Что делать?"
 ```
 
 ## Структура

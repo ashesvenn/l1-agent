@@ -1,13 +1,14 @@
 """
 Шаблон для итогового проекта: агент с 4 tools.
 
-TODO: Реализуйте агента на LangGraph с tools: search_docs, search_tickets, check_service_status, create_ticket.
+Инструменты: search_docs, search_tickets, check_service_status, create_ticket.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,6 +16,8 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
+
+from src.rag_pipeline import MetrikaRAG, RagConfig
 
 load_dotenv()
 
@@ -71,57 +74,82 @@ COMPONENTS: dict[str, dict[str, str]] = {
 _CREATED: list[dict[str, Any]] = []
 
 
+def reset_runtime_state() -> None:
+    _CREATED.clear()
+
+
 @tool
 def search_docs(query: str, top_k: int = 3) -> str:
     """
     Ищет в справке Метрики (snapshot).
-    
+
     Когда вызывать: how-to по установке счётчика, коду, целям, Вебвизору.
     Когда НЕ вызывать: статус сервиса, поиск тикетов, создание тикета.
     """
-    # TODO: Реализуйте поиск через MetrikaRAG
-    # 1. Используйте MetrikaRAG.index_docs(DOCS_DIR, RagConfig(top_k=top_k))
-    # 2. Вызовите rag.retrieve(query, top_k=top_k)
-    # 3. Верните JSON с results (path, title, excerpt)
-    raise NotImplementedError('Реализуйте tool search_docs')
+    rag = MetrikaRAG.index_docs(DOCS_DIR, RagConfig(top_k=top_k))
+    found = rag.retrieve(query, top_k=top_k)
+    results = [
+        {
+            'path': hit['path'],
+            'title': hit['title'],
+            'excerpt': hit['text'],
+        }
+        for hit in found
+    ]
+    return json.dumps({'results': results}, ensure_ascii=False)
 
 
 @tool
 def search_tickets(query: str, status: Literal['open', 'resolved', 'any'] = 'open') -> str:
     """
     Ищет похожие учебные тикеты.
-    
+
     Когда вызывать: понять массовость жалобы.
     Когда НЕ вызывать: чистый how-to из документации.
     """
-    # TODO: Реализуйте поиск по TICKETS + _CREATED
-    # Простой token matching, сортировка по score
-    raise NotImplementedError('Реализуйте tool search_tickets')
+    tokens = [t for t in query.lower().replace(',', ' ').split() if len(t) > 2]
+    results = []
+    for ticket in TICKETS + _CREATED:
+        if status != 'any' and ticket.get('status') != status:
+            continue
+        hay = f"{ticket.get('title', '')} {ticket.get('summary', '')} {ticket.get('component', '')}".lower()
+        score = sum(1 for t in tokens if t in hay)
+        if score > 0:
+            results.append({**ticket, 'match_score': score})
+    results.sort(key=lambda x: x.get('match_score', 0), reverse=True)
+    return json.dumps({'query': query, 'status': status, 'results': results[:5]}, ensure_ascii=False)
 
 
 @tool
 def check_service_status(component: str) -> str:
     """
     Учебный статус компонента: collection|webvisor|goals|reports|export|api.
-    
+
     Когда вызывать: подозрение на массовый сбой.
     Когда НЕ вызывать: единичный how-to про установку кода.
     """
-    # TODO: Реализуйте проверку статуса через COMPONENTS
-    # Верните JSON с component, status, detail
-    raise NotImplementedError('Реализуйте tool check_service_status')
+    key = component.strip().lower()
+    if key not in COMPONENTS:
+        return json.dumps({'error': 'unknown_component', 'allowed': sorted(COMPONENTS)}, ensure_ascii=False)
+    return json.dumps({'component': key, **COMPONENTS[key]}, ensure_ascii=False)
 
 
 @tool
 def create_ticket(title: str, component: str, details: str) -> str:
     """
     Создаёт учебный тикет (только запись).
-    
+
     Blast radius минимальный. Звать только если решения нет.
     """
-    # TODO: Реализуйте создание тикета
-    # Добавьте в _CREATED, верните JSON с created ticket
-    raise NotImplementedError('Реализуйте tool create_ticket')
+    ticket = {
+        'id': f'TICK-{uuid.uuid4().hex[:6].upper()}',
+        'title': title.strip(),
+        'status': 'open',
+        'component': component.strip().lower(),
+        'summary': details.strip(),
+    }
+    _CREATED.append(ticket)
+    return json.dumps({'created': ticket}, ensure_ascii=False)
 
 
 ALL_TOOLS = [search_docs, search_tickets, check_service_status, create_ticket]
@@ -143,10 +171,10 @@ def build_llm() -> ChatOpenAI:
     api_key = os.getenv('LLM_API_KEY', '')
     base_url = os.getenv('LLM_BASE_URL', 'https://api.eliza.yandex.net/raw/openrouter/v1')
     model = os.getenv('LLM_MODEL', 'openai/gpt-oss-20b')
-    
+
     if not api_key or 'ваш_' in api_key:
         raise RuntimeError('Задайте LLM_API_KEY')
-    
+
     return ChatOpenAI(
         api_key=api_key,
         base_url=base_url,
@@ -158,37 +186,67 @@ def build_llm() -> ChatOpenAI:
 
 def build_agent(llm=None):
     """Создает ReAct агента с 4 tools."""
-    # TODO: Реализуйте создание агента
-    # return create_react_agent(model=llm or build_llm(), tools=ALL_TOOLS, prompt=SYSTEM_PROMPT)
-    raise NotImplementedError('Реализуйте функцию build_agent')
+    return create_react_agent(model=llm or build_llm(), tools=ALL_TOOLS, prompt=SYSTEM_PROMPT)
 
 
 def extract_trace(messages) -> list[dict]:
     """Извлекает trace из messages агента."""
-    # TODO: Реализуйте извлечение trace
-    # trace = [{'event': 'action', 'tool': ..., 'args': ...}, {'event': 'observation', 'content': ...}, ...]
-    raise NotImplementedError('Реализуйте функцию extract_trace')
+    trace: list[dict] = []
+    for msg in messages:
+        tool_calls = getattr(msg, 'tool_calls', None)
+        if tool_calls:
+            for call in tool_calls:
+                if isinstance(call, dict):
+                    trace.append(
+                        {
+                            'event': 'action',
+                            'tool': call.get('name'),
+                            'args': call.get('args'),
+                            'id': call.get('id'),
+                        }
+                    )
+                else:
+                    trace.append(
+                        {
+                            'event': 'action',
+                            'tool': getattr(call, 'name', None),
+                            'args': getattr(call, 'args', None),
+                            'id': getattr(call, 'id', None),
+                        }
+                    )
+        if msg.__class__.__name__ == 'ToolMessage':
+            trace.append(
+                {
+                    'event': 'observation',
+                    'tool': getattr(msg, 'name', None),
+                    'content': str(getattr(msg, 'content', '')),
+                }
+            )
+    return trace
 
 
 def run_agent(question: str, agent=None) -> dict:
     """
     Запускает агента и возвращает ответ + trace.
-    
+
     Returns:
         {'answer': str, 'trace': list[dict], 'messages': list}
     """
-    # TODO: Реализуйте запуск агента
-    # 1. graph = agent or build_agent()
-    # 2. result = graph.invoke({'messages': [{'role': 'user', 'content': question}]})
-    # 3. Извлеките final answer из messages
-    # 4. Извлеките trace через extract_trace()
-    # 5. Верните {'answer': final_text, 'trace': trace, 'messages': messages}
-    raise NotImplementedError('Реализуйте функцию run_agent')
+    graph = agent or build_agent()
+    result = graph.invoke({'messages': [{'role': 'user', 'content': question}]})
+    messages = result.get('messages') or []
+    final_text = ''
+    for msg in reversed(messages):
+        content = getattr(msg, 'content', None)
+        if content and not getattr(msg, 'tool_calls', None):
+            final_text = content if isinstance(content, str) else str(content)
+            break
+    return {'answer': final_text, 'messages': messages, 'trace': extract_trace(messages)}
 
 
 if __name__ == '__main__':
     import sys
-    
+
     q = ' '.join(sys.argv[1:]) or 'Куда поставить код счётчика Яндекс Метрики?'
     out = run_agent(q)
     print(out['answer'])
